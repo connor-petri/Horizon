@@ -5,6 +5,8 @@ use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, EventLoop};
 use winit::window::{Window, WindowId};
 
+use crate::vulkan::VulkanContext;
+
 
 pub struct Engine {
     is_initialized:     bool,
@@ -12,6 +14,8 @@ pub struct Engine {
     stop_rendering:     bool,
 
     window_extent:      vk::Extent2D,
+    // Declared before window so it is always dropped first.
+    vulkan:             Option<VulkanContext>,
     window:             Option<Window>,
 }
 
@@ -23,6 +27,7 @@ impl Engine {
             frame_number: 0,
             stop_rendering: false,
             window_extent: vk::Extent2D { width: width_px, height: height_px },
+            vulkan: None,
             window: None,
         }
     }
@@ -32,11 +37,14 @@ impl Engine {
             return;
         }
 
+        // The surface must be destroyed before the window it belongs to.
+        self.vulkan = None;
         self.window = None;
         self.is_initialized = false;
+        self.frame_number = 0;
     }
 
-    pub fn draw() {
+    pub fn draw(&mut self) {
         
     }
 
@@ -65,6 +73,7 @@ impl ApplicationHandler for Engine {
                                 .create_window(attributes)
                                 .expect("Failed to open window");
 
+        self.vulkan = Some(VulkanContext::new(&window));
         self.window = Some(window);
         self.is_initialized = true;
     }
@@ -73,6 +82,12 @@ impl ApplicationHandler for Engine {
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
             WindowEvent::RedrawRequested => {
+                if self.stop_rendering {
+                    return;
+                }
+
+                self.draw();
+
                 if let Some(window) = &self.window {
                     window.request_redraw();
                 }
