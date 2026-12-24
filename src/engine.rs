@@ -7,7 +7,7 @@ use winit::window::{Window, WindowId};
 
 use crate::swapchain::SwapChain;
 use crate::vulkan::VulkanContext;
-use crate::frame::FrameData;
+use crate::frame::{FrameData, FRAME_OVERLAP};
 
 
 pub struct Engine {
@@ -16,6 +16,7 @@ pub struct Engine {
     stop_rendering:     bool,
 
     window_extent:      vk::Extent2D,
+    
     // Declaration order matters due to drop order
     frames:             Vec<FrameData>,
     swapchain:          Option<SwapChain>,
@@ -70,6 +71,11 @@ impl Engine {
         let event_loop = EventLoop::new().expect("Failed to create event loop");
         event_loop.run_app(self).expect("Event loop error");
     }
+
+    fn current_frame(&mut self) -> &mut FrameData {
+        let index = self.frame_number as usize % FRAME_OVERLAP;
+        &mut self.frames[index]
+    }
 }
 
 
@@ -94,10 +100,12 @@ impl ApplicationHandler for Engine {
         
 
         let context = VulkanContext::new(&window);
-        // Size the swapchain from the window we actually got, which may differ from
-        // the size we asked for.
+
+        self.frames = (0..FRAME_OVERLAP).map(|_| FrameData::new(&context)).collect::<Vec<_>>();
+
         let size = window.inner_size();
         self.swapchain = Some(SwapChain::new(&context, size.width, size.height));
+
         self.vulkan = Some(context);
         self.window = Some(window);
 
@@ -107,6 +115,16 @@ impl ApplicationHandler for Engine {
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
+            // Hidden, minimized or covered: stop drawing. Visible again: restart the
+            // chain of redraw requests.
+            WindowEvent::Occluded(occluded) => {
+                self.stop_rendering = occluded;
+                if !occluded {
+                    if let Some(window) = &self.window {
+                        window.request_redraw();
+                    }
+                }
+            },
             WindowEvent::RedrawRequested => {
                 if self.stop_rendering {
                     return;

@@ -3,11 +3,14 @@ use ash::vk;
 use crate::vulkan::VulkanContext;
 
 
-const FRAME_OVERLAP: u32 = 2;
+pub const FRAME_OVERLAP: usize = 2;
 
 pub struct FrameData {
-    pub command_pool:   vk::CommandPool,
-    pub command_buffer: vk::CommandBuffer,
+    pub command_pool:           vk::CommandPool,
+    pub command_buffer:         vk::CommandBuffer,
+    pub fence:                  vk::Fence,
+    pub swapchain_semaphore:    vk::Semaphore,
+    pub render_semaphore:       vk::Semaphore,
 }
 
 impl FrameData {
@@ -28,9 +31,23 @@ impl FrameData {
         let command_buffer = unsafe { context.device.allocate_command_buffers(&alloc_info) }
             .expect("Failed to allocate command buffer")[0];
 
+        let fence_info = vk::FenceCreateInfo::default()
+            .flags(vk::FenceCreateFlags::SIGNALED);
+        let fence = unsafe { context.device.create_fence(&fence_info, None) }
+            .expect("Failed to create fence");
+
+        let semaphore_info = vk::SemaphoreCreateInfo::default();
+        let swapchain_semaphore = unsafe { context.device.create_semaphore(&semaphore_info, None) }
+            .expect("Failed to create swapchain semaphore");
+        let render_semaphore = unsafe { context.device.create_semaphore(&semaphore_info, None) }
+            .expect("Failed to create render semaphore");
+
         Self {
             command_pool,
             command_buffer,
+            fence,
+            swapchain_semaphore,
+            render_semaphore,
         }
     }
 
@@ -40,5 +57,14 @@ impl FrameData {
         unsafe { device.destroy_command_pool(self.command_pool, None) };
         self.command_pool = vk::CommandPool::null();
         self.command_buffer = vk::CommandBuffer::null();
+
+        unsafe { device.destroy_fence(self.fence, None) };
+        self.fence = vk::Fence::null();
+
+        unsafe { device.destroy_semaphore(self.swapchain_semaphore, None) };
+        self.swapchain_semaphore = vk::Semaphore::null();
+
+        unsafe { device.destroy_semaphore(self.render_semaphore, None) };
+        self.render_semaphore = vk::Semaphore::null();
     }
 }

@@ -35,7 +35,7 @@ impl SwapChain {
                             iter()
                             .copied()
                             .find(|f| { 
-                                f.format == vk::Format::B8G8R8A8_SRGB && f.color_space == vk::ColorSpaceKHR::SRGB_NONLINEAR
+                                f.format == vk::Format::B8G8R8A8_UNORM && f.color_space == vk::ColorSpaceKHR::SRGB_NONLINEAR
                             })
                             .unwrap_or(formats[0]);
         
