@@ -5,7 +5,9 @@ use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, EventLoop};
 use winit::window::{Window, WindowId};
 
+use crate::swapchain::SwapChain;
 use crate::vulkan::VulkanContext;
+use crate::frame::FrameData;
 
 
 pub struct Engine {
@@ -14,7 +16,9 @@ pub struct Engine {
     stop_rendering:     bool,
 
     window_extent:      vk::Extent2D,
-    // Declared before window so it is always dropped first.
+    // Declaration order matters due to drop order
+    frames:             Vec<FrameData>,
+    swapchain:          Option<SwapChain>,
     vulkan:             Option<VulkanContext>,
     window:             Option<Window>,
 }
@@ -27,7 +31,9 @@ impl Engine {
             frame_number: 0,
             stop_rendering: false,
             window_extent: vk::Extent2D { width: width_px, height: height_px },
+            swapchain: None,
             vulkan: None,
+            frames: Vec::new(),
             window: None,
         }
     }
@@ -37,6 +43,18 @@ impl Engine {
             return;
         }
 
+        if let Some(context) = &self.vulkan {
+            unsafe { context.device.device_wait_idle().ok() };
+            for frame in &mut self.frames {
+                frame.destroy(&context.device);
+            }
+        }
+        self.frames.clear();
+
+        if let (Some(swapchain), Some(context)) = (&mut self.swapchain, &self.vulkan) {
+            swapchain.destroy(&context.device);
+        }
+        self.swapchain = None;
         // The surface must be destroyed before the window it belongs to.
         self.vulkan = None;
         self.window = None;
@@ -73,8 +91,16 @@ impl ApplicationHandler for Engine {
                                 .create_window(attributes)
                                 .expect("Failed to open window");
 
-        self.vulkan = Some(VulkanContext::new(&window));
+        
+
+        let context = VulkanContext::new(&window);
+        // Size the swapchain from the window we actually got, which may differ from
+        // the size we asked for.
+        let size = window.inner_size();
+        self.swapchain = Some(SwapChain::new(&context, size.width, size.height));
+        self.vulkan = Some(context);
         self.window = Some(window);
+
         self.is_initialized = true;
     }
 
@@ -94,5 +120,11 @@ impl ApplicationHandler for Engine {
             },
             _ => {},
         }
+    }
+}
+
+impl Drop for Engine {
+    fn drop(&mut self) {
+        self.cleanup();
     }
 }
