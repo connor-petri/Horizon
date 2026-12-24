@@ -4,7 +4,7 @@ use crate::vulkan::VulkanContext;
 
 
 pub struct SwapChain {
-    loader:             khr::swapchain::Device,
+    pub loader:         khr::swapchain::Device,
     pub swapchain:      vk::SwapchainKHR,
     pub format:         vk::Format,
     pub extent:         vk::Extent2D,

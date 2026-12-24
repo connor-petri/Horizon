@@ -1,5 +1,7 @@
+mod deletionqueue;
 mod engine;
 mod frame;
+mod images;
 mod swapchain;
 mod vulkan;
 
