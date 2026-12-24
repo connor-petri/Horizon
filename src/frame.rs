@@ -1,6 +1,7 @@
 use ash::vk;
 
 use crate::vulkan::VulkanContext;
+use crate::deletionqueue::DeletionQueue;
 
 
 pub const FRAME_OVERLAP: usize = 2;
@@ -11,6 +12,7 @@ pub struct FrameData {
     pub fence:                  vk::Fence,
     pub swapchain_semaphore:    vk::Semaphore,
     pub render_semaphore:       vk::Semaphore,
+    pub deletion_queue:         DeletionQueue,
 }
 
 impl FrameData {
@@ -48,6 +50,7 @@ impl FrameData {
             fence,
             swapchain_semaphore,
             render_semaphore,
+            deletion_queue: DeletionQueue::new(),
         }
     }
 

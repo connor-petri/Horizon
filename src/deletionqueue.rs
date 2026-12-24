@@ -1,6 +1,6 @@
 use std::collections::VecDeque;
 
-struct DeletionQueue {
+pub struct DeletionQueue {
     deletors:   VecDeque<Box<dyn FnOnce()>>,
 }
 
@@ -9,11 +9,11 @@ impl DeletionQueue {
         Self { deletors: VecDeque::new() }
     }
 
-    pub fn push_fn(mut self, function: Box<dyn FnOnce()>) {
+    pub fn push_fn(&mut self, function: Box<dyn FnOnce()>) {
         self.deletors.push_back(function);
     }
 
-    pub fn drain(mut self) {
+    pub fn flush(&mut self) {
         while let Some(function) = self.deletors.pop_back() {
             function();
         }

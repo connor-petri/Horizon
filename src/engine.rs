@@ -9,6 +9,7 @@ use crate::swapchain::SwapChain;
 use crate::vulkan::VulkanContext;
 use crate::frame::{FrameData, FRAME_OVERLAP};
 use crate::images;
+use crate::deletionqueue::DeletionQueue;
 
 pub struct Engine {
     is_initialized:     bool,
@@ -22,6 +23,8 @@ pub struct Engine {
     swapchain:          Option<SwapChain>,
     vulkan:             Option<VulkanContext>,
     window:             Option<Window>,
+
+    deletion_queue:     DeletionQueue,
 }
 
 
@@ -36,6 +39,7 @@ impl Engine {
             vulkan: None,
             frames: Vec::new(),
             window: None,
+            deletion_queue: DeletionQueue::new(),
         }
     }
 
@@ -47,10 +51,13 @@ impl Engine {
         if let Some(context) = &self.vulkan {
             unsafe { context.device.device_wait_idle().ok() };
             for frame in &mut self.frames {
+                frame.deletion_queue.flush();
                 frame.destroy(&context.device);
             }
         }
         self.frames.clear();
+
+        self.deletion_queue.flush();
 
         if let (Some(swapchain), Some(context)) = (&mut self.swapchain, &self.vulkan) {
             swapchain.destroy(&context.device);
@@ -80,6 +87,8 @@ impl Engine {
             return;
         }
 
+        let frame_index = self.frame_number as usize % FRAME_OVERLAP;
+
         //  Copy this frame's handles out first, so self is free to borrow below
         let frame = self.current_frame();
         let command_buffer = frame.command_buffer;
@@ -97,7 +106,11 @@ impl Engine {
         unsafe {
             device.wait_for_fences(&[fence], true, TIMEOUT_NS)
                 .expect("Failed to wait for fence");
+        }
 
+        self.frames[frame_index].deletion_queue.flush();
+
+        unsafe {
             device.reset_fences(&[fence]).expect("Failed to reset fence");
         }
 
