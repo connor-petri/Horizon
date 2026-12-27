@@ -11,7 +11,6 @@ pub struct FrameData {
     pub command_buffer:         vk::CommandBuffer,
     pub fence:                  vk::Fence,
     pub swapchain_semaphore:    vk::Semaphore,
-    pub render_semaphore:       vk::Semaphore,
     pub deletion_queue:         DeletionQueue,
 }
 
@@ -41,15 +40,12 @@ impl FrameData {
         let semaphore_info = vk::SemaphoreCreateInfo::default();
         let swapchain_semaphore = unsafe { context.device.create_semaphore(&semaphore_info, None) }
             .expect("Failed to create swapchain semaphore");
-        let render_semaphore = unsafe { context.device.create_semaphore(&semaphore_info, None) }
-            .expect("Failed to create render semaphore");
 
         Self {
             command_pool,
             command_buffer,
             fence,
             swapchain_semaphore,
-            render_semaphore,
             deletion_queue: DeletionQueue::new(),
         }
     }
@@ -66,8 +62,5 @@ impl FrameData {
 
         unsafe { device.destroy_semaphore(self.swapchain_semaphore, None) };
         self.swapchain_semaphore = vk::Semaphore::null();
-
-        unsafe { device.destroy_semaphore(self.render_semaphore, None) };
-        self.render_semaphore = vk::Semaphore::null();
     }
 }

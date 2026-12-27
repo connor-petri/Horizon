@@ -219,7 +219,6 @@ impl Engine {
         let command_buffer = frame.command_buffer;
         let fence = frame.fence;
         let swapchain_semaphore = frame.swapchain_semaphore;
-        let render_semaphore = frame.render_semaphore;
 
         let (Some(context), Some(swapchain), Some(draw_image)) =
             (&self.vulkan, &self.swapchain, &self.draw_image)
@@ -254,6 +253,8 @@ impl Engine {
         .expect("Failed to acquire next image");
 
         let image = swapchain.images[image_index as usize];
+        // The render semaphore belongs to the image, not to the frame slot
+        let render_semaphore = swapchain.render_semaphores[image_index as usize];
 
         // Start recording this frame's command buffer
         let begin_info = vk::CommandBufferBeginInfo::default()

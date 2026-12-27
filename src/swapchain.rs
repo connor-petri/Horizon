@@ -10,6 +10,9 @@ pub struct SwapChain {
     pub extent:         vk::Extent2D,
     pub images:         Vec<vk::Image>,
     pub image_views:    Vec<vk::ImageView>,
+    /// One per swapchain image: signalled when drawing to that image is done,
+    /// waited on by present. Index with the acquired image index.
+    pub render_semaphores: Vec<vk::Semaphore>,
 }
 
 
@@ -93,6 +96,15 @@ impl SwapChain {
             })
             .collect();
 
+        let semaphore_info = vk::SemaphoreCreateInfo::default();
+        let render_semaphores = images
+            .iter()
+            .map(|_| {
+                unsafe { context.device.create_semaphore(&semaphore_info, None) }
+                    .expect("Failed to create render semaphore")
+            })
+            .collect();
+
         Self {
             loader,
             swapchain,
@@ -100,6 +112,7 @@ impl SwapChain {
             extent,
             images,
             image_views,
+            render_semaphores,
         }
     }
 
@@ -108,9 +121,13 @@ impl SwapChain {
             for &view in &self.image_views {
                 device.destroy_image_view(view, None);
             }
+            for &semaphore in &self.render_semaphores {
+                device.destroy_semaphore(semaphore, None);
+            }
             self.loader.destroy_swapchain(self.swapchain, None);
         }
         self.image_views.clear();
+        self.render_semaphores.clear();
         self.images.clear();
         self.swapchain = vk::SwapchainKHR::null();
     }
