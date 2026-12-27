@@ -1,4 +1,5 @@
 mod deletionqueue;
+mod descriptor;
 mod engine;
 mod frame;
 mod images;

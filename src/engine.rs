@@ -5,10 +5,11 @@ use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, EventLoop};
 use winit::window::{Window, WindowId};
 
+use crate::descriptor::{DescriptorAllocator, DescriptorLayoutBuilder, PoolSizeRatio};
 use crate::swapchain::SwapChain;
 use crate::vulkan::VulkanContext;
 use crate::frame::{FrameData, FRAME_OVERLAP};
-use crate::images;
+use crate::images::{copy_image_to_image, transition_image, AllocatedImage};
 use crate::deletionqueue::DeletionQueue;
 
 pub struct Engine {
@@ -19,12 +20,20 @@ pub struct Engine {
     window_extent:      vk::Extent2D,
     
     // Declaration order matters due to drop order
+    draw_image:         Option<AllocatedImage>,
     frames:             Vec<FrameData>,
     swapchain:          Option<SwapChain>,
     vulkan:             Option<VulkanContext>,
     window:             Option<Window>,
 
     deletion_queue:     DeletionQueue,
+
+    global_descriptor_allocator:    Option<DescriptorAllocator>,
+    draw_image_descriptor_layout:   Option<vk::DescriptorSetLayout>,
+    draw_image_descriptors:         Option<vk::DescriptorSet>,
+
+    gradient_pipeline:              Option<vk::Pipeline>,
+    gradient_pipeline_layout:       Option<vk::PipelineLayout>,
 }
 
 
@@ -35,12 +44,118 @@ impl Engine {
             frame_number: 0,
             stop_rendering: false,
             window_extent: vk::Extent2D { width: width_px, height: height_px },
+            draw_image: None,
             swapchain: None,
             vulkan: None,
             frames: Vec::new(),
             window: None,
             deletion_queue: DeletionQueue::new(),
+            global_descriptor_allocator: None,
+            draw_image_descriptor_layout: None,
+            draw_image_descriptors: None,
+            gradient_pipeline: None,
+            gradient_pipeline_layout: None,
         }
+    }
+
+    pub fn init_descriptors(&mut self) {
+        let (Some(context), Some(draw_image)) = (&self.vulkan, &self.draw_image) else {
+            return;
+        };
+
+        let device = &context.device;
+
+        // A pool that can hold 10 sets, each with 1 storage image
+        let sizes = [ PoolSizeRatio {
+            descriptor_type: vk::DescriptorType::STORAGE_IMAGE,
+            ratio: 1.0,
+        }];
+
+        let allocator = DescriptorAllocator::new(device, 10, &sizes);
+
+        // Layout: binding 0 is a storage image, used by compute shaders
+        let mut builder = DescriptorLayoutBuilder::new();
+        builder.add_binding(0, vk::DescriptorType::STORAGE_IMAGE);
+        let layout = builder.build(device, vk::ShaderStageFlags::COMPUTE);
+
+        // One set with that layout
+        let  set = allocator.allocate(device ,layout);
+
+        // Point binding 0 of the set at the draw image
+        let image_info = [vk::DescriptorImageInfo::default()
+            .image_layout(vk::ImageLayout::GENERAL)
+            .image_view(draw_image.image_view)];
+
+        let draw_image_write = vk::WriteDescriptorSet::default()
+            .dst_binding(0)
+            .dst_set(set)
+            .descriptor_type(vk::DescriptorType::STORAGE_IMAGE)
+            .image_info(&image_info);
+
+        unsafe { device.update_descriptor_sets(&[draw_image_write], &[]); }
+
+        //Destroy the pool and the layout at shutdown
+        let pool = allocator.pool;
+        let device = device.clone();
+        self.deletion_queue.push_fn(Box::new(move || unsafe {
+            device.destroy_descriptor_pool(pool, None);
+            device.destroy_descriptor_set_layout(layout, None);
+        }));
+
+        self.global_descriptor_allocator = Some(allocator);
+        self.draw_image_descriptor_layout = Some(layout);
+        self.draw_image_descriptors = Some(set);
+    }
+
+    pub fn init_pipelines(&mut self) {
+        let (Some(context), Some(descriptor_layout)) = (&self.vulkan, self.draw_image_descriptor_layout) else {
+            return;
+        };
+
+        let device = &context.device;
+
+        // Pipeline layout: which descriptor set layouts in the popeline use
+        let set_layouts = [descriptor_layout];
+        let layout_info = vk::PipelineLayoutCreateInfo::default().set_layouts(&set_layouts);
+        
+        let pipeline_layout = unsafe { device.create_pipeline_layout(&layout_info, None) }
+        .expect("Failed to create pipeline layout");
+
+        // Shader module: the compiled gradient.comp (for now)
+        let spv_bytes = include_bytes!(concat!(env!("OUT_DIR"), "/gradient.comp.spv"));
+        let spv_code = ash::util::read_spv(&mut std::io::Cursor::new(&spv_bytes[..]))
+            .expect("Failed to read gradient shader");
+
+        let module_info = vk::ShaderModuleCreateInfo::default().code(&spv_code);
+        let shader_module = unsafe { device.create_shader_module(&module_info, None) }
+            .expect("Failed to create shader module");
+
+        // The pipeline: the shader + its entry point + the layout
+        let stage_info = vk::PipelineShaderStageCreateInfo::default()
+            .stage(vk::ShaderStageFlags::COMPUTE)
+            .module(shader_module)
+            .name(c"main");
+
+        let pipeline_info = vk::ComputePipelineCreateInfo::default()
+            .layout(pipeline_layout)
+            .stage(stage_info);
+
+        let pipeline = unsafe {
+            device.create_compute_pipelines(vk::PipelineCache::null(), &[pipeline_info], None)
+        }
+        .expect("Failed to create compute pipeline")[0];
+
+        // The popeline keeps its own copy of the shader, so we can delete the module
+        unsafe { device.destroy_shader_module(shader_module, None) };
+
+        let device = device.clone();
+        self.deletion_queue.push_fn(Box::new(move || unsafe {
+            device.destroy_pipeline_layout(pipeline_layout, None);
+            device.destroy_pipeline(pipeline, None);
+        }));
+
+        self.gradient_pipeline = Some(pipeline);
+        self.gradient_pipeline_layout = Some(pipeline_layout);
     }
 
     pub fn cleanup(&mut self) {
@@ -58,6 +173,10 @@ impl Engine {
         self.frames.clear();
 
         self.deletion_queue.flush();
+
+        if let (Some(draw_image), Some(context)) = (self.draw_image.take(), &mut self.vulkan) {
+            draw_image.destroy(context);
+        }
 
         if let (Some(swapchain), Some(context)) = (&mut self.swapchain, &self.vulkan) {
             swapchain.destroy(&context.device);
@@ -87,6 +206,12 @@ impl Engine {
             return;
         }
 
+        let (Some(pipeline), Some(pipeline_layout), Some(descriptor_set)) = 
+            (self.gradient_pipeline, self.gradient_pipeline_layout, self.draw_image_descriptors)
+        else {
+            return;
+        };
+
         let frame_index = self.frame_number as usize % FRAME_OVERLAP;
 
         //  Copy this frame's handles out first, so self is free to borrow below
@@ -96,7 +221,9 @@ impl Engine {
         let swapchain_semaphore = frame.swapchain_semaphore;
         let render_semaphore = frame.render_semaphore;
 
-        let (Some(context), Some(swapchain)) = (&self.vulkan, &self.swapchain) else {
+        let (Some(context), Some(swapchain), Some(draw_image)) =
+            (&self.vulkan, &self.swapchain, &self.draw_image)
+        else {
             return;
         };
 
@@ -140,31 +267,47 @@ impl Engine {
                 .expect("Failed to begin command buffer");
         }
 
-        // Make the image writable
-        images::transition_image(device, command_buffer, image, vk::ImageLayout::UNDEFINED, vk::ImageLayout::GENERAL);
-
-        // TESTING ONLY: Clear to a blue that pulses with the frame number
-        let flash = (self.frame_number as f32 / 120.0).sin().abs();
-        let clear_value = vk::ClearColorValue {
-            float32: [0.0, 0.0, flash, 1.0],
+        let draw_extent = vk::Extent2D {
+            width: draw_image.image_extent.width,
+            height: draw_image.image_extent.height,
         };
-        let clear_range = vk::ImageSubresourceRange::default()
-            .aspect_mask(vk::ImageAspectFlags::COLOR)
-            .level_count(vk::REMAINING_MIP_LEVELS)
-            .layer_count(vk::REMAINING_ARRAY_LAYERS);
 
+        // Make the draw image writable
+        transition_image(device, command_buffer, draw_image.image,
+            vk::ImageLayout::UNDEFINED, vk::ImageLayout::GENERAL);
+
+        // Draw Commands dispatch
         unsafe {
-            device.cmd_clear_color_image(
+            device.cmd_bind_pipeline(command_buffer, vk::PipelineBindPoint::COMPUTE, pipeline);
+            device.cmd_bind_descriptor_sets(
                 command_buffer,
-                image,
-                vk::ImageLayout::GENERAL,
-                &clear_value,
-                &[clear_range],
+                vk::PipelineBindPoint::COMPUTE,
+                pipeline_layout,
+                0,          // First set
+                &[descriptor_set],
+                &[], // no dynamic effects
+            );
+            device.cmd_dispatch(
+                command_buffer,
+                draw_extent.width.div_ceil(16),
+                draw_extent.height.div_ceil(16),
+                1,
             );
         }
 
-        // Put the image in the layout the screen needs
-        images::transition_image(device, command_buffer, image, vk::ImageLayout::GENERAL, vk::ImageLayout::PRESENT_SRC_KHR);
+        // Get both images ready for the copy
+        transition_image(device, command_buffer, draw_image.image,
+            vk::ImageLayout::GENERAL, vk::ImageLayout::TRANSFER_SRC_OPTIMAL);
+        transition_image(device, command_buffer, image,
+            vk::ImageLayout::UNDEFINED, vk::ImageLayout::TRANSFER_DST_OPTIMAL);
+
+        // Copy the draw image onto the swapchain image
+        copy_image_to_image(device, command_buffer, draw_image.image, image,
+            draw_extent, swapchain.extent);
+
+        // Put the swapchain image in the layout the screen needs
+        transition_image(device, command_buffer, image,
+            vk::ImageLayout::TRANSFER_DST_OPTIMAL, vk::ImageLayout::PRESENT_SRC_KHR);
 
         unsafe {
             device.end_command_buffer(command_buffer)
@@ -228,17 +371,31 @@ impl ApplicationHandler for Engine {
                                 .create_window(attributes)
                                 .expect("Failed to open window");
 
-        
-
-        let context = VulkanContext::new(&window);
+        let mut context = VulkanContext::new(&window);
 
         self.frames = (0..FRAME_OVERLAP).map(|_| FrameData::new(&context)).collect::<Vec<_>>();
 
         let size = window.inner_size();
         self.swapchain = Some(SwapChain::new(&context, size.width, size.height));
 
+        let draw_extent = vk::Extent3D { width: size.width, height: size.height, depth: 1 };
+        self.draw_image = Some(AllocatedImage::new(
+            &mut context,
+            vk::Format::R16G16B16A16_SFLOAT,
+            draw_extent,
+            vk::ImageUsageFlags::TRANSFER_SRC
+                | vk::ImageUsageFlags::TRANSFER_DST
+                | vk::ImageUsageFlags::STORAGE
+                | vk::ImageUsageFlags::COLOR_ATTACHMENT,
+            vk::ImageAspectFlags::COLOR,
+            "draw image",
+        ));
+
         self.vulkan = Some(context);
         self.window = Some(window);
+
+        self.init_descriptors();
+        self.init_pipelines();
 
         self.is_initialized = true;
     }

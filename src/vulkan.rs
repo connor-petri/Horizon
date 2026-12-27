@@ -1,6 +1,7 @@
 use std::ffi::{c_void, CStr};
 
 use ash::{ext, khr, vk};
+use gpu_allocator::vulkan::{Allocator, AllocatorCreateDesc};
 use winit::raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 use winit::window::Window;
 
@@ -18,6 +19,7 @@ pub struct VulkanContext {
     pub device:                 ash::Device,
     pub graphics_queue:         vk::Queue,
     pub graphics_queue_family:  u32,
+    pub allocator:              Option<Allocator>,
 }
 
 impl VulkanContext {
@@ -111,6 +113,16 @@ impl VulkanContext {
         // ---- vkbDevice.get_queue(vkb::QueueType::Graphics) ----
         let graphics_queue = unsafe { device.get_device_queue(graphics_queue_family, 0) };
 
+        let allocator = Allocator::new(&AllocatorCreateDesc {
+            instance: instance.clone(),
+            device: device.clone(),
+            physical_device: chosen_gpu,
+            debug_settings: Default::default(),
+            buffer_device_address: true,
+            allocation_sizes: Default::default(),
+        })
+        .expect("Failed to create allocator");
+
         Self {
             _entry: entry,
             instance,
@@ -122,6 +134,7 @@ impl VulkanContext {
             device,
             graphics_queue,
             graphics_queue_family,
+            allocator: Some(allocator),
         }
     }
 }
@@ -131,6 +144,7 @@ impl Drop for VulkanContext {
         // Reverse order of creation.
         unsafe {
             self.device.device_wait_idle().ok();
+            self.allocator = None;
             self.device.destroy_device(None);
             self.surface_loader.destroy_surface(self.surface, None);
             if self.debug_messenger != vk::DebugUtilsMessengerEXT::null() {
