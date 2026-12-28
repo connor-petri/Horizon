@@ -1,4 +1,5 @@
 use ash::vk;
+use glam::Vec4;
 use winit::application::ApplicationHandler;
 use winit::dpi::PhysicalSize;
 use winit::event::WindowEvent;
@@ -11,6 +12,31 @@ use crate::vulkan::VulkanContext;
 use crate::frame::{FrameData, FRAME_OVERLAP};
 use crate::images::{copy_image_to_image, transition_image, AllocatedImage};
 use crate::deletionqueue::DeletionQueue;
+
+
+// HELPER MACROS ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+macro_rules! load_shader {
+    ($name:literal) => {
+        &include_bytes!(concat!(env!("OUT_DIR"), "/", $name, ".spv"))[..]
+    };
+}
+
+
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct ComputePushConstants {
+    data1:  Vec4,
+    data2:  Vec4,
+    data3:  Vec4,
+    data4:  Vec4,
+}
+
+impl ComputePushConstants {
+    pub fn new(data1: Vec4, data2: Vec4, data3: Vec4, data4: Vec4) -> Self {
+        Self { data1, data2, data3, data4 }
+    }
+}
 
 pub struct Engine {
     is_initialized:     bool,
@@ -116,13 +142,21 @@ impl Engine {
 
         // Pipeline layout: which descriptor set layouts in the popeline use
         let set_layouts = [descriptor_layout];
-        let layout_info = vk::PipelineLayoutCreateInfo::default().set_layouts(&set_layouts);
+
+        let push_constant_ranges = [vk::PushConstantRange::default()
+            .offset(0)
+            .size(std::mem::size_of::<ComputePushConstants>() as u32)
+            .stage_flags(vk::ShaderStageFlags::COMPUTE)];
+
+        let layout_info = vk::PipelineLayoutCreateInfo::default()
+            .set_layouts(&set_layouts)
+            .push_constant_ranges(&push_constant_ranges);
         
         let pipeline_layout = unsafe { device.create_pipeline_layout(&layout_info, None) }
         .expect("Failed to create pipeline layout");
 
         // Shader module: the compiled gradient.comp (for now)
-        let spv_bytes = include_bytes!(concat!(env!("OUT_DIR"), "/gradient.comp.spv"));
+        let spv_bytes = load_shader!("gradient_color.comp");
         let spv_code = ash::util::read_spv(&mut std::io::Cursor::new(&spv_bytes[..]))
             .expect("Failed to read gradient shader");
 
@@ -288,6 +322,22 @@ impl Engine {
                 &[descriptor_set],
                 &[], // no dynamic effects
             );
+
+            // Constants
+            let constants = ComputePushConstants::new(
+                Vec4::new(1.0, 0.0, 0.0, 1.0),  // top colour: red
+                Vec4::new(0.0, 0.0, 1.0, 1.0),  // bottom colour: blue
+                Vec4::ZERO,
+                Vec4::ZERO,
+            );
+            device.cmd_push_constants(
+                command_buffer,
+                pipeline_layout,
+                vk::ShaderStageFlags::COMPUTE,
+                0,
+                bytemuck::bytes_of(&constants),
+            );
+
             device.cmd_dispatch(
                 command_buffer,
                 draw_extent.width.div_ceil(16),
